@@ -1,0 +1,26 @@
+{
+  "name": "trix-end-to-end",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "compile": "npx hardhat compile",
+    "deploy": "npx hardhat run scripts/deploy.js --network localhost",
+    "start:api": "node api-gateway/index.js",
+    "start:listener": "node leaderboard-listener/index.js"
+  },
+  "author": "",
+  "license": "ISC",
+  "description": "End-to-end project for the TriX game ecosystem.",
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.0.3",
+    "ethers": "^5.7.2",
+    "express": "^4.18.2",
+    "mongodb": "^6.18.0"
+  },
+  "devDependencies": {
+    "@nomiclabs/hardhat-ethers": "^2.2.1",
+    "@openzeppelin/contracts": "^4.9.0",
+    "hardhat": "^2.16.0"
+  }
+}
