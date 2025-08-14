@@ -1,45 +1,116 @@
-const Web3 = require('web3');
+// index.js — minimal leaderboard listener
+require('dotenv').config();
 const express = require('express');
+const cors = require('cors');
+const { ethers } = require('ethers');
+const path = require('path');
+
 const app = express();
-const port = 3000;
+const PORT = process.env.PORT || 3000;
+const RPC = process.env.RPC_URL || 'http://127.0.0.1:8545';
+const PLAYGAME_ADDR = process.env.PLAY_GAME_ADDRESS || process.env.PLAYGAME_ADDRESS || '';
 
-const web3 = new Web3('http://localhost:8545'); // Connect to local Ethereum node
-const GameTokenABI = require('../../artifacts/contracts/GameToken.sol/GameToken.json').abi;
-const TokenStoreABI = require('../../artifacts/contracts/TokenStore.sol/TokenStore.json').abi;
-const PlayGameABI = require('../../artifacts/contracts/PlayGame.sol/PlayGame.json').abi;
+app.use(cors({ origin: '*' }));
+app.use(express.json());
 
-const gameTokenAddress = 'YOUR_GAMETOKEN_CONTRACT_ADDRESS';
-const tokenStoreAddress = 'YOUR_TOKENSTORE_CONTRACT_ADDRESS';
-const playGameAddress = 'YOUR_PLAYGAME_CONTRACT_ADDRESS';
+// Try load ABI artifact (if not present, we still run server but won't subscribe)
+let PlayGameABI = null;
+try {
+  const artifactPath = path.join(__dirname, '..', 'artifacts', 'contracts', 'PlayGame.sol', 'PlayGame.json');
+  PlayGameABI = require(artifactPath).abi;
+} catch (err) {
+  console.warn('PlayGame ABI not found: events will be disabled until artifact is available.');
+}
 
-const gameTokenContract = new web3.eth.Contract(GameTokenABI, gameTokenAddress);
-const tokenStoreContract = new web3.eth.Contract(TokenStoreABI, tokenStoreAddress);
-const playGameContract = new web3.eth.Contract(PlayGameABI, playGameAddress);
+// Provider + contract (only if ABI + address available)
+const provider = new ethers.providers.JsonRpcProvider(RPC);
+let playGame = null;
+if (PlayGameABI && PLAYGAME_ADDR) {
+  playGame = new ethers.Contract(PLAYGAME_ADDR, PlayGameABI, provider);
+} else {
+  if (!PLAYGAME_ADDR) console.warn('PLAY_GAME_ADDRESS not set — event subscription disabled.');
+}
 
-let leaderboard = [];
+// In-memory store
+const leaderboard = [];
 
-const updateLeaderboard = (player, score) => {
-    leaderboard.push({ player, score });
-    leaderboard.sort((a, b) => b.score - a.score); // Sort leaderboard by score
+// Upsert utility (keeps latest entry per matchId)
+const upsert = (entry) => {
+  const idx = leaderboard.findIndex(e => e.matchId === entry.matchId);
+  if (idx === -1) leaderboard.push(entry);
+  else leaderboard[idx] = { ...leaderboard[idx], ...entry };
+  // keep most recent first
+  leaderboard.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
 };
 
-const listenToEvents = async () => {
-    playGameContract.events.MatchResult({}, (error, event) => {
-        if (error) {
-            console.error('Error listening to MatchResult event:', error);
-            return;
-        }
-        const { player, score } = event.returnValues;
-        updateLeaderboard(player, score);
-        console.log(`Updated leaderboard: ${JSON.stringify(leaderboard)}`);
+// Subscribe events if possible
+const subscribe = () => {
+  if (!playGame) return;
+
+  playGame.on('MatchResultCommitted', async (matchIdBn, resultBn, event) => {
+    const matchId = matchIdBn.toString();
+    const result = resultBn.toString();
+    const timestamp = Date.now();
+    let player1 = null, player2 = null, stake = null;
+
+    // best-effort to read match details (not fatal if it fails)
+    try {
+      const info = await playGame.matches(matchIdBn);
+      player1 = info.player1;
+      player2 = info.player2;
+      stake = info.stake ? info.stake.toString() : null;
+    } catch (_) {}
+
+    upsert({
+      matchId,
+      result,
+      player1,
+      player2,
+      stake,
+      timestamp,
+      blockNumber: event.blockNumber,
+      txHash: event.transactionHash
     });
+    console.log(`MatchResultCommitted recorded: ${matchId}`);
+  });
+
+  playGame.on('MatchCreated', (matchIdBn, p1, p2, stakeBn, event) => {
+    upsert({
+      matchId: matchIdBn.toString(),
+      result: null,
+      player1: p1,
+      player2: p2,
+      stake: stakeBn ? stakeBn.toString() : null,
+      timestamp: Date.now(),
+      createdBlock: event.blockNumber
+    });
+    console.log(`MatchCreated: ${matchIdBn.toString()}`);
+  });
+
+  playGame.on('StakeRefunded', (matchIdBn, player, event) => {
+    upsert({
+      matchId: matchIdBn.toString(),
+      result: 'REFUNDED',
+      refundedTo: player,
+      timestamp: Date.now(),
+      txHash: event.transactionHash
+    });
+    console.log(`StakeRefunded: ${matchIdBn.toString()} -> ${player}`);
+  });
 };
 
+// Leaderboard endpoint
 app.get('/leaderboard', (req, res) => {
-    res.json(leaderboard);
+  res.json({
+    network: RPC,
+    playGameAddress: PLAYGAME_ADDR || null,
+    count: leaderboard.length,
+    data: leaderboard
+  });
 });
 
-app.listen(port, () => {
-    console.log(`Leaderboard listener running at http://localhost:${port}`);
-    listenToEvents();
+// Start server + subscribe
+app.listen(PORT, () => {
+  console.log(`Leaderboard listener running on http://localhost:${PORT}`);
+  subscribe();
 });

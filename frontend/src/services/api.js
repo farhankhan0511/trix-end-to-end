@@ -1,6 +1,6 @@
 import axios from 'axios';
 
-const API_BASE_URL = 'http://localhost:3000'; // Adjust the base URL as needed
+const API_BASE_URL = 'http://localhost:4000'; // Adjust the base URL as needed
 
 export const purchaseTokens = async (amount) => {
     try {
@@ -36,4 +36,12 @@ export const getLeaderboard = async () => {
     } catch (error) {
         throw new Error('Error fetching leaderboard: ' + error.message);
     }
+};
+
+// ✅ Default export for easier imports
+export default {
+    purchaseTokens,
+    createMatch,
+    submitMatchResult,
+    getLeaderboard
 };
